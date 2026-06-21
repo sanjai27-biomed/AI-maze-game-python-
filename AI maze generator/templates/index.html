@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Adaptive Maze Game</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+    <div class="game-container">
+        <header>
+            <h1>🧩 AI Adaptive Maze</h1>
+            <p class="subtitle">Difficulty adapts to your skill!</p>
+        </header>
+
+        <div class="stats-panel">
+            <div class="stat">
+                <span class="stat-label">Difficulty</span>
+                <span id="difficulty" class="stat-value">1</span>
+            </div>
+            <div class="stat">
+                <span class="stat-label">Skill Score</span>
+                <span id="skill-score" class="stat-value">50</span>
+            </div>
+            <div class="stat">
+                <span class="stat-label">Time</span>
+                <span id="timer" class="stat-value">0:00</span>
+            </div>
+            <div class="stat">
+                <span class="stat-label">Moves</span>
+                <span id="moves" class="stat-value">0</span>
+            </div>
+            <div class="stat">
+                <span class="stat-label">Errors</span>
+                <span id="errors" class="stat-value">0</span>
+            </div>
+        </div>
+
+        <div class="maze-wrapper">
+            <canvas id="maze-canvas"></canvas>
+        </div>
+
+        <div class="controls">
+            <button id="new-game-btn" class="btn primary">New Game</button>
+            <button id="hint-btn" class="btn secondary">Get Hint</button>
+        </div>
+
+        <div class="instructions">
+            <p>Use <strong>Arrow Keys</strong> or <strong>WASD</strong> to move</p>
+            <p>🟢 Start → 🔴 End</p>
+        </div>
+
+        <!-- Results Modal -->
+        <div id="results-modal" class="modal hidden">
+            <div class="modal-content">
+                <h2>🎉 Maze Completed!</h2>
+                <div class="results-grid">
+                    <div class="result-item">
+                        <span class="result-label">Time</span>
+                        <span id="result-time" class="result-value"></span>
+                    </div>
+                    <div class="result-item">
+                        <span class="result-label">Moves</span>
+                        <span id="result-moves" class="result-value"></span>
+                    </div>
+                    <div class="result-item">
+                        <span class="result-label">Errors</span>
+                        <span id="result-errors" class="result-value"></span>
+                    </div>
+                    <div class="result-item">
+                        <span class="result-label">Efficiency</span>
+                        <span id="result-efficiency" class="result-value"></span>
+                    </div>
+                </div>
+                <p id="result-feedback" class="feedback"></p>
+                <div class="difficulty-change">
+                    <span>Next Difficulty: </span>
+                    <span id="next-difficulty" class="difficulty-badge"></span>
+                </div>
+                <button id="play-again-btn" class="btn primary">Play Again</button>
+            </div>
+        </div>
+
+        <!-- Performance Log Panel -->
+        <div class="log-panel">
+            <h3>📊 Performance Log</h3>
+            <div id="performance-log"></div>
+        </div>
+    </div>
+
+    <script>
+        // Game State
+        let gameState = {
+            gameId: null,
+            maze: [],
+            width: 0,
+            height: 0,
+            start: [0, 0],
+            end: [0, 0],
+            playerPos: [0, 0],
+            moves: 0,
+            errors: 0,
+            startTime: null,
+            timerInterval: null,
+            cellSize: 20
+        };
+
+        // Canvas setup
+        const canvas = document.getElementById('maze-canvas');
+        const ctx = canvas.getContext('2d');
+
+        // DOM Elements
+        const difficultyEl = document.getElementById('difficulty');
+        const skillScoreEl = document.getElementById('skill-score');
+        const timerEl = document.getElementById('timer');
+        const movesEl = document.getElementById('moves');
+        const errorsEl = document.getElementById('errors');
+        const modal = document.getElementById('results-modal');
+        const logPanel = document.getElementById('performance-log');
+
+        // Initialize game
+        document.addEventListener('DOMContentLoaded', () => {
+            startNewGame();
+            setupControls();
+        });
+
+        async function startNewGame() {
+            try {
+                const response = await fetch('/api/new-game', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' }
+                });
+                const data = await response.json();
+
+                gameState.gameId = data.game_id;
+                gameState.maze = data.maze;
+                gameState.width = data.width;
+                gameState.height = data.height;
+                gameState.start = data.start;
+                gameState.end = data.end;
+                gameState.playerPos = [...data.start];
+                gameState.moves = 0;
+                gameState.errors = 0;
+
+                // Update UI
+                difficultyEl.textContent = data.difficulty;
+                skillScoreEl.textContent = data.player_stats.skill_score;
+                movesEl.textContent = '0';
+                errorsEl.textContent = '0';
+
+                // Setup canvas size
+                setupCanvas();
+                drawMaze();
+                startTimer();
+                updatePerformanceLog();
+                
+                modal.classList.add('hidden');
+
+            } catch (error) {
+                console.error('Error starting game:', error);
+            }
+        }
+
+        function setupCanvas() {
+            // Calculate cell size based on container width
+            const wrapper = document.querySelector('.maze-wrapper');
+            const maxWidth = wrapper.clientWidth - 20;
+            const maxHeight = window.innerHeight * 0.5;
+            
+            gameState.cellSize = Math.min(
+                Math.floor(maxWidth / gameState.width),
+                Math.floor(maxHeight / gameState.height),
+                25
+            );
+            
+            canvas.width = gameState.width * gameState.cellSize;
+            canvas.height = gameState.height * gameState.cellSize;
+        }
+
+        function drawMaze() {
+            const { maze, width, height, cellSize, playerPos, start, end } = gameState;
+            
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // Draw maze cells
+            for (let row = 0; row < height; row++) {
+                for (let col = 0; col < width; col++) {
+                    const x = col * cellSize;
+                    const y = row * cellSize;
+
+                    if (maze[row][col] === 1) {
+                        // Wall
+                        ctx.fillStyle = '#2c3e50';
+                    } else {
+                        // Path
+                        ctx.fillStyle = '#ecf0f1';
+                    }
+                    
+                    ctx.fillRect(x, y, cellSize, cellSize);
+                }
+            }
+
+            // Draw start position
+            ctx.fillStyle = '#27ae60';
+            ctx.beginPath();
+            ctx.arc(
+                start[1] * cellSize + cellSize / 2,
+                start[0] * cellSize + cellSize / 2,
+                cellSize / 3,
+                0,
+                Math.PI * 2
+            );
+            ctx.fill();
+
+            // Draw end position
+            ctx.fillStyle = '#e74c3c';
+            ctx.beginPath();
+            ctx.arc(
+                end[1] * cellSize + cellSize / 2,
+                end[0] * cellSize + cellSize / 2,
+                cellSize / 3,
+                0,
+                Math.PI * 2
+            );
+            ctx.fill();
+
+            // Draw player
+            ctx.fillStyle = '#3498db';
+            ctx.beginPath();
+            ctx.arc(
+                playerPos[1] * cellSize + cellSize / 2,
+                playerPos[0] * cellSize + cellSize / 2,
+                cellSize / 2.5,
+                0,
+                Math.PI * 2
+            );
+            ctx.fill();
+            
+            // Player border
+            ctx.strokeStyle = '#2980b9';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+        }
+
+        function setupControls() {
+            // Keyboard controls
+            document.addEventListener('keydown', handleKeyPress);
+
+            // Button controls
+            document.getElementById('new-game-btn').addEventListener('click', startNewGame);
+            document.getElementById('hint-btn').addEventListener('click', getHint);
+            document.getElementById('play-again-btn').addEventListener('click', startNewGame);
+        }
+
+        function handleKeyPress(e) {
+            if (!gameState.gameId) return;
+
+            const keyMap = {
+                'ArrowUp': 'up',
+                'ArrowDown': 'down',
+                'ArrowLeft': 'left',
+                'ArrowRight': 'right',
+                'w': 'up',
+                's': 'down',
+                'a': 'left',
+                'd': 'right',
+                'W': 'up',
+                'S': 'down',
+                'A': 'left',
+                'D': 'right'
+            };
+
+            const direction = keyMap[e.key];
+            if (direction) {
+                e.preventDefault();
+                makeMove(direction);
+            }
+        }
+
+        async function makeMove(direction) {
+            try {
+                const response = await fetch('/api/move', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        game_id: gameState.gameId,
+                        direction: direction
+                    })
+                });
+                const data = await response.json();
+
+                if (data.valid_move) {
+                    gameState.playerPos = data.position;
+                    gameState.moves = data.moves;
+                }
+
+                if (data.hit_wall) {
+                    gameState.errors = data.errors;
+                    flashError();
+                }
+
+                // Update UI
+                movesEl.textContent = data.moves;
+                errorsEl.textContent = Math.floor(data.errors);
+
+                drawMaze();
+
+                // Check win
+                if (data.won) {
+                    completeGame();
+                }
+
+            } catch (error) {
+                console.error('Error making move:', error);
+            }
+        }
+
+        function flashError() {
+            canvas.classList.add('error-flash');
+            setTimeout(() => canvas.classList.remove('error-flash'), 200);
+        }
+
+        async function getHint() {
+            try {
+                const response = await fetch('/api/hint', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ game_id: gameState.gameId })
+                });
+                const data = await response.json();
+
+                if (data.hint) {
+                    // Draw hint
+                    const { cellSize } = gameState;
+                    ctx.fillStyle = 'rgba(46, 204, 113, 0.5)';
+                    ctx.beginPath();
+                    ctx.arc(
+                        data.hint[1] * cellSize + cellSize / 2,
+                        data.hint[0] * cellSize + cellSize / 2,
+                        cellSize / 3,
+                        0,
+                        Math.PI * 2
+                    );
+                    ctx.fill();
+
+                    // Clear hint after 1 second
+                    setTimeout(drawMaze, 1000);
+                }
+            } catch (error) {
+                console.error('Error getting hint:', error);
+            }
+        }
+
+        async function completeGame() {
+            stopTimer();
+
+            try {
+                const response = await fetch('/api/complete', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ game_id: gameState.gameId })
+                });
+                const data = await response.json();
+
+                // Update modal
+                document.getElementById('result-time').textContent = 
+                    formatTime(data.time_taken);
+                document.getElementById('result-moves').textContent = data.moves;
+                document.getElementById('result-errors').textContent = data.errors;
+                document.getElementById('result-efficiency').textContent = 
+                    data.efficiency_score + '%';
+                document.getElementById('result-feedback').textContent = data.feedback;
+                
+                const nextDiffEl = document.getElementById('next-difficulty');
+                nextDiffEl.textContent = data.new_difficulty;
+                nextDiffEl.className = 'difficulty-badge';
+                if (data.adjustment > 0) nextDiffEl.classList.add('increase');
+                else if (data.adjustment < 0) nextDiffEl.classList.add('decrease');
+
+                // Update stats
+                skillScoreEl.textContent = data.skill_score;
+
+                // Show modal
+                modal.classList.remove('hidden');
+
+                gameState.gameId = null;
+                updatePerformanceLog();
+
+            } catch (error) {
+                console.error('Error completing game:', error);
+            }
+        }
+
+        function startTimer() {
+            gameState.startTime = Date.now();
+            if (gameState.timerInterval) clearInterval(gameState.timerInterval);
+            
+            gameState.timerInterval = setInterval(() => {
+                const elapsed = (Date.now() - gameState.startTime) / 1000;
+                timerEl.textContent = formatTime(elapsed);
+            }, 100);
+        }
+
+        function stopTimer() {
+            if (gameState.timerInterval) {
+                clearInterval(gameState.timerInterval);
+                gameState.timerInterval = null;
+            }
+        }
+
+        function formatTime(seconds) {
+            const mins = Math.floor(seconds / 60);
+            const secs = Math.floor(seconds % 60);
+            return `${mins}:${secs.toString().padStart(2, '0')}`;
+        }
+
+        async function updatePerformanceLog() {
+            try {
+                const response = await fetch('/api/performance-log');
+                const data = await response.json();
+
+                if (data.history && data.history.length > 0) {
+                    const logHtml = data.history.slice(-5).reverse().map(entry => `
+                        <div class="log-entry">
+                            <span class="log-diff">Lvl ${entry.difficulty}</span>
+                            <span class="log-eff">${entry.efficiency}%</span>
+                            <span class="log-time">${formatTime(entry.time)}</span>
+                        </div>
+                    `).join('');
+                    
+                    logPanel.innerHTML = logHtml;
+                } else {
+                    logPanel.innerHTML = '<p class="no-data">No games played yet</p>';
+                }
+            } catch (error) {
+                console.error('Error fetching log:', error);
+            }
+        }
+
+        // Handle window resize
+        window.addEventListener('resize', () => {
+            if (gameState.maze.length > 0) {
+                setupCanvas();
+                drawMaze();
+            }
+        });
+    </script>
+</body>
+</html>
